@@ -4,7 +4,7 @@ import os
 import re
 import secrets
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
@@ -29,8 +29,21 @@ def connect() -> sqlite3.Connection:
     return connection
 
 
+@contextmanager
+def db_session():
+    connection = connect()
+    try:
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
 def init_db() -> None:
-    with connect() as db:
+    with db_session() as db:
         db.executescript(
             """
             PRAGMA journal_mode=WAL;
@@ -152,7 +165,7 @@ def health() -> dict[str, str]:
 )
 def create_link(payload: LinkCreate) -> LinkCreated:
     created_at = datetime.now(timezone.utc).isoformat()
-    with connect() as db:
+    with db_session() as db:
         slug = payload.slug
         if slug is None:
             for _ in range(5):
