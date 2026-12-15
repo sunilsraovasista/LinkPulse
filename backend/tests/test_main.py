@@ -158,6 +158,73 @@ def test_link_events_endpoint_requires_admin_key(tmp_path, monkeypatch):
         assert response.status_code == 401
 
 
+def test_analytics_returns_complete_utc_daily_series_and_aggregated_referrers(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "analytics.sqlite3"))
+    monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
+    headers = {"X-API-Key": "test-secret-key-that-is-long-enough"}
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/v1/links", headers=headers,
+            json={"target_url": "https://example.com", "slug": "analytics"},
+        )
+        assert created.status_code == 201
+        client.get("/analytics", follow_redirects=False, headers={"referer": "https://newsletter.example/article"})
+        client.get("/analytics", follow_redirects=False, headers={"referer": "https://newsletter.example/other"})
+        client.get("/analytics", follow_redirects=False)
+        response = client.get("/api/v1/links/analytics/analytics?days=7", headers=headers)
+        assert response.status_code == 200
+        body = response.json()
+        assert body["timezone"] == "UTC"
+        assert body["window_days"] == 7
+        assert len(body["daily_clicks"]) == 7
+        assert sum(item["clicks"] for item in body["daily_clicks"]) == 3
+        assert body["top_referrer_hosts"][0] == {"host": "newsletter.example", "clicks": 2}
+        assert body["measurement_note"].startswith("Click-level counts only")
+
+
+def test_analytics_rejects_invalid_window_and_unknown_slug(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "analytics-validation.sqlite3"))
+    monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
+    headers = {"X-API-Key": "test-secret-key-that-is-long-enough"}
+    with TestClient(app) as client:
+        assert client.get("/api/v1/links/missing/analytics", headers=headers).status_code == 404
+        assert client.get("/api/v1/links/missing/analytics?days=2", headers=headers).status_code == 422
+        assert client.get("/api/v1/links/missing/analytics?days=365", headers=headers).status_code == 422
+
+
+def test_qr_svg_requires_configured_public_origin_and_active_link(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "qr.sqlite3"))
+    monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
+    headers = {"X-API-Key": "test-secret-key-that-is-long-enough"}
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/v1/links", headers=headers,
+            json={"target_url": "https://example.com/campaign", "slug": "qr-campaign"},
+        )
+        assert created.status_code == 201
+
+        monkeypatch.delenv("LINKPULSE_PUBLIC_BASE_URL", raising=False)
+        missing_config = client.get("/api/v1/links/qr-campaign/qr.svg", headers=headers)
+        assert missing_config.status_code == 503
+
+        monkeypatch.setenv("LINKPULSE_PUBLIC_BASE_URL", "http://public.example")
+        insecure = client.get("/api/v1/links/qr-campaign/qr.svg", headers=headers)
+        assert insecure.status_code == 503
+
+        monkeypatch.setenv("LINKPULSE_PUBLIC_BASE_URL", "https://links.example")
+        qr = client.get("/api/v1/links/qr-campaign/qr.svg", headers=headers)
+        assert qr.status_code == 200
+        assert qr.headers["content-type"].startswith("image/svg+xml")
+        assert "<svg" in qr.text
+        assert "no-store" in qr.headers["cache-control"]
+
+        unauthorized = client.get("/api/v1/links/qr-campaign/qr.svg")
+        assert unauthorized.status_code == 401
+
+        client.patch("/api/v1/links/qr-campaign", headers=headers, json={"is_active": False})
+        disabled = client.get("/api/v1/links/qr-campaign/qr.svg", headers=headers)
+        assert disabled.status_code == 409
+
 def test_dashboard_serves_html(tmp_path, monkeypatch):
     monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "dashboard.sqlite3"))
     with TestClient(app) as client:
@@ -167,7 +234,9 @@ def test_dashboard_serves_html(tmp_path, monkeypatch):
         assert "Connect your workspace" in response.text
         assert "Download QR SVG" in response.text
         assert "/qr.svg" in response.text
-
+        assert "Export CSV" in response.text
+        assert "/analytics?days=30" in response.text
+        assert "exportStatsCsv" in response.text
 
 def test_link_list_requires_admin_key_and_returns_click_counts(tmp_path, monkeypatch):
     monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "list.sqlite3"))
@@ -199,7 +268,6 @@ def test_link_list_requires_admin_key_and_returns_click_counts(tmp_path, monkeyp
         assert next_page.json()["items"][0]["slug"] == "listed-link"
         assert next_page.json()["items"][0]["clicks"] == 1
 
-
 def test_stats_include_daily_clicks_and_referrers(tmp_path, monkeypatch):
     monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "daily-stats.sqlite3"))
     monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
@@ -217,8 +285,11 @@ def test_stats_include_daily_clicks_and_referrers(tmp_path, monkeypatch):
             follow_redirects=False,
         )
         response = client.get("/api/v1/links/daily-stats/stats", headers=headers)
+        analytics = client.get("/api/v1/links/daily-stats/analytics?days=7", headers=headers)
         assert response.status_code == 200
         body = response.json()
         assert body["clicks"] == 1
-        assert body["clicks_by_day"][-1]["clicks"] == 1
-        assert body["referrer_breakdown"][0]["referrer"] == "campaign.example"
+        analytics_body = analytics.json()
+        assert len(analytics_body["daily_clicks"]) == 7
+        assert analytics_body["daily_clicks"][-1]["clicks"] == 1
+        assert analytics_body["top_referrer_hosts"][0]["host"] == "campaign.example"
