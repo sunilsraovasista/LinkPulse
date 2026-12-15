@@ -45,19 +45,20 @@ Technology choices will be validated as implementation progresses.
 
 ## Development status
 
-The current implementation is an early, reviewable API vertical slice—not a production launch.
+The current implementation is a reviewable API + dashboard vertical slice—not a production launch.
 
-Implemented in the active API and dashboard branch:
-- API-key-protected link creation with custom or generated slugs.
-- Protected link listing with click totals and pagination parameters.
-- HTTP/HTTPS destination validation and duplicate-slug handling.
-- Public redirects with click timestamp, referrer host and coarse device class; raw IP addresses are not stored.
-- Protected per-link statistics with daily clicks, device and referrer breakdowns, and an explicit clicks-only/no-conversion status.
-- Destination updates, link disable/reactivation and a protected lifecycle event history.
-- Responsive admin dashboard served at `/` and `/dashboard`: create, list, copy, inspect stats and disable/reactivate links.
-- Admin key is held in browser memory only; SQLite local development persistence and automated API tests.
+Implemented:
+- API-key-protected link creation, custom/generated slugs, HTTP(S) destination validation and duplicate-slug handling.
+- Public redirects with timestamp, referrer host and coarse device class; raw IP addresses are not stored.
+- Protected destination/status updates and lifecycle history.
+- Protected paginated link listing, summary metrics and per-link click statistics.
+- 7–90-day UTC analytics endpoint with complete daily series and aggregated top referrer hosts.
+- Protected SVG QR generation for active links; requires explicitly configured public HTTPS origin (localhost HTTP only for development).
+- Responsive dashboard at `/` and `/dashboard`: create, list, copy, inspect stats and enable/disable links.
+- Admin key held in browser memory; QR preview/download and CSV export for summary, daily, device and referrer aggregates.
+- SQLite local-development persistence and automated API/dashboard tests.
 
-Not implemented yet: multi-user workspaces/roles, managed PostgreSQL deployment, QR generation/management, expiry/password links, robust bot filtering, verified business conversion events, funnels, attribution models, rate limiting and production operations. The current global API key is an admin gate, not a tenant identity model. Do not use real customer data or describe conversion impact until the required controls and integrations exist.
+Not implemented yet: multi-user workspaces/roles, tenant isolation, managed PostgreSQL deployment, expiry/password links, robust bot filtering, verified business conversion events, funnels, attribution models, rate limiting and production operations. The global API key is an admin gate, not a tenant identity model. Do not use real customer data or describe conversion impact until controls and integrations are production-hardened.
 
 See [Product vision](docs/PRODUCT_VISION.md), [Architecture](docs/ARCHITECTURE.md), [Roadmap](docs/ROADMAP.md), and [Security and privacy](SECURITY.md).
 
@@ -73,7 +74,7 @@ export LINKPULSE_ADMIN_KEY="$(python -c 'import secrets; print(secrets.token_url
 uvicorn app.main:app --reload
 ```
 
-Open `http://127.0.0.1:8000/dashboard`. The same service also exposes the API documented at `/docs`. Use a secure secret and HTTPS outside local development. This is still a single-admin development dashboard, not a multi-tenant production workspace.
+Open `http://127.0.0.1:8000/dashboard`. The API is documented at `/docs`. Use HTTPS and a secure secret outside local development. This remains a single-admin development dashboard, not a multi-tenant production workspace.
 
 ## License
 
