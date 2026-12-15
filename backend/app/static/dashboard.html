@@ -84,7 +84,7 @@ main{max-width:1180px;margin:0 auto;padding:0 20px 48px}
       <div class="stat-card"><h3>Clicks · last 30 days</h3><div id="clickChart" class="chart"></div></div>
       <div class="stat-card"><h3>Device breakdown</h3><div id="deviceList" class="list"></div></div>
       <div class="stat-card"><h3>Referrer sources</h3><div id="referrerList" class="list"></div></div>
-      <div class="stat-card"><h3>Destination</h3><a id="statsDestination" target="_blank" rel="noopener noreferrer"></a><p class="stats-note">This dashboard measures redirects and clicks only. It does not record conversions or claim that a click caused a business outcome.</p></div>
+      <div class="stat-card"><h3>Destination</h3><a id="statsDestination" target="_blank" rel="noopener noreferrer"></a><p class="stats-note">This dashboard measures redirects and clicks only. It does not record conversions or claim that a click caused a business outcome.</p></div><div class="stat-card"><h3>QR code</h3><img id="qrPreview" alt="QR code for this short link" hidden style="display:block;max-width:220px;width:100%;margin:10px auto"><button id="downloadQr" class="btn light" disabled>Download QR SVG</button><p id="qrStatus" class="stats-note" role="status">QR requires a configured public HTTPS origin.</p></div>
     </div>
     <p class="stats-note">Click data is privacy-minimised: raw IP addresses are not stored. Device class is inferred from the user-agent and may be approximate.</p>
   </section>
@@ -94,6 +94,9 @@ let apiKey = "";
 let pageOffset = 0;
 const pageSize = 50;
 let totalLinks = 0;
+let qrObjectUrl = "";
+let qrBlob = null;
+let qrSlug = "";
 const $ = (id) => document.getElementById(id);
 function setStatus(message, error=false, target="status") {
   const el=$(target); el.textContent=message; el.classList.toggle("error",error);
@@ -166,9 +169,31 @@ function renderList(container,items,labelKey){
   if(!items.length){const p=document.createElement("p");p.className="notice";p.textContent="No data recorded yet.";container.append(p);return;}
   for(const item of items){const row=document.createElement("div");row.className="list-row";const label=document.createElement("span");label.textContent=item[labelKey];const value=document.createElement("strong");value.textContent=item.clicks;row.append(label,value);container.append(row);}
 }
+async function loadQr(slug){
+  const image=$("qrPreview"),download=$("downloadQr"),status=$("qrStatus");
+  if(qrObjectUrl){URL.revokeObjectURL(qrObjectUrl);qrObjectUrl="";}
+  qrBlob=null;qrSlug=slug;image.hidden=true;image.removeAttribute("src");download.disabled=true;
+  status.textContent="Requesting protected QR SVG…";
+  try{
+    const response=await fetch("/api/v1/links/"+encodeURIComponent(slug)+"/qr.svg",{headers:{"X-API-Key":apiKey}});
+    if(!response.ok){const data=await response.json().catch(()=>({detail:"QR generation is unavailable."}));throw new Error(data.detail||"QR generation is unavailable.");}
+    qrBlob=await response.blob();qrObjectUrl=URL.createObjectURL(qrBlob);image.src=qrObjectUrl;image.hidden=false;download.disabled=false;
+    status.textContent="QR encodes "+shortUrl(slug)+". Public origin is server-configured; the admin key stays in memory.";
+  }catch(error){status.textContent=error.message;qrBlob=null;}
+}
+function downloadQr(){
+  if(!qrBlob||!qrSlug)return;
+  const url=URL.createObjectURL(qrBlob),anchor=document.createElement("a");anchor.href=url;anchor.download=qrSlug+".svg";document.body.append(anchor);anchor.click();anchor.remove();URL.revokeObjectURL(url);
+}
+function clearQr(){
+  if(qrObjectUrl)URL.revokeObjectURL(qrObjectUrl);qrObjectUrl="";qrBlob=null;qrSlug="";
+  $("qrPreview").removeAttribute("src");$("qrPreview").hidden=true;$("downloadQr").disabled=true;
+}
+
 async function loadStats(slug){
   try{
     const data=await api("/api/v1/links/"+encodeURIComponent(slug)+"/stats");
+    await loadQr(slug);
     $("statsPanel").classList.add("show");$("statsTitle").textContent="Insights · /"+slug;
     $("statsClicks").textContent=data.clicks;$("statsChanges").textContent=data.change_events;$("statsStatus").textContent=data.is_active?"Active":"Disabled";
     $("statsDestination").href=data.target_url;$("statsDestination").textContent=data.target_url;
@@ -183,7 +208,8 @@ async function loadStats(slug){
 }
 $("connectBtn").addEventListener("click",connect);
 $("createForm").addEventListener("submit",createLink);
-$("closeStats").addEventListener("click",()=>$("statsPanel").classList.remove("show"));
+$("closeStats").addEventListener("click",()=>{$("statsPanel").classList.remove("show");clearQr();});
+$("downloadQr").addEventListener("click",downloadQr);
 $("prevPage").addEventListener("click",async()=>{pageOffset=Math.max(0,pageOffset-pageSize);try{await loadLinks();}catch(error){setStatus(error.message,true);}});
 $("nextPage").addEventListener("click",async()=>{if(pageOffset+pageSize<totalLinks){pageOffset+=pageSize;try{await loadLinks();}catch(error){setStatus(error.message,true);}}});
 $("apiKey").addEventListener("keydown",event=>{if(event.key==="Enter")connect();});
