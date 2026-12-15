@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 SLUG_PATTERN = re.compile(r"^[A-Za-z0-9_-]{3,40}$")
 
@@ -26,6 +26,8 @@ def connect() -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, timeout=10)
     connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute("PRAGMA busy_timeout = 10000")
     return connection
 
 
@@ -52,6 +54,7 @@ def init_db() -> None:
                 slug TEXT NOT NULL UNIQUE,
                 target_url TEXT NOT NULL,
                 created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT '',
                 is_active INTEGER NOT NULL DEFAULT 1
             );
             CREATE TABLE IF NOT EXISTS clicks (
@@ -63,8 +66,24 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_clicks_link_time
                 ON clicks(link_id, occurred_at);
+            CREATE TABLE IF NOT EXISTS link_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+                event_type TEXT NOT NULL,
+                old_target_url TEXT,
+                new_target_url TEXT,
+                old_is_active INTEGER,
+                new_is_active INTEGER,
+                occurred_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_link_events_link_time
+                ON link_events(link_id, occurred_at);
             """
         )
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(links)").fetchall()}
+        if "updated_at" not in columns:
+            db.execute("ALTER TABLE links ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
+        db.execute("UPDATE links SET updated_at = created_at WHERE updated_at = ''")
 
 
 def require_api_key(
@@ -83,7 +102,13 @@ def require_api_key(
 def validate_target_url(value: str) -> str:
     try:
         parsed = urlsplit(value.strip())
-        valid = parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+        valid = (
+            parsed.scheme in {"http", "https"}
+            and bool(parsed.hostname)
+            and not parsed.username
+            and not parsed.password
+            and not any(character.isspace() for character in value)
+        )
         # Accessing .port also validates malformed port values.
         _ = parsed.port
     except ValueError:
@@ -115,6 +140,29 @@ class LinkCreated(BaseModel):
     target_url: str
     short_path: str
     created_at: str
+
+
+class LinkUpdate(BaseModel):
+    target_url: str | None = Field(default=None, min_length=8, max_length=2048)
+    is_active: bool | None = None
+
+    @field_validator("target_url")
+    @classmethod
+    def target_must_be_http(cls, value: str | None) -> str | None:
+        return validate_target_url(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def require_at_least_one_change(self):
+        if self.target_url is None and self.is_active is None:
+            raise ValueError("Provide target_url, is_active, or both.")
+        return self
+
+
+class LinkUpdated(BaseModel):
+    slug: str
+    target_url: str
+    is_active: bool
+    updated_at: str
 
 
 def classify_device(user_agent: str) -> str:
@@ -177,8 +225,15 @@ def create_link(payload: LinkCreate) -> LinkCreated:
                 raise HTTPException(status_code=503, detail="Could not allocate a unique short code.")
         try:
             db.execute(
-                "INSERT INTO links (slug, target_url, created_at) VALUES (?, ?, ?)",
-                (slug, payload.target_url, created_at),
+                "INSERT INTO links (slug, target_url, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (slug, payload.target_url, created_at, created_at),
+            )
+            link_id = db.execute("SELECT id FROM links WHERE slug = ?", (slug,)).fetchone()["id"]
+            db.execute(
+                """INSERT INTO link_events
+                   (link_id, event_type, new_target_url, new_is_active, occurred_at)
+                   VALUES (?, 'created', ?, 1, ?)""",
+                (link_id, payload.target_url, created_at),
             )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=409, detail="That short code is already in use.") from exc
@@ -190,11 +245,94 @@ def create_link(payload: LinkCreate) -> LinkCreated:
     )
 
 
+@app.patch(
+    "/api/v1/links/{slug}",
+    response_model=LinkUpdated,
+    dependencies=[Depends(require_api_key)],
+)
+def update_link(slug: str, payload: LinkUpdate) -> LinkUpdated:
+    updated_at = datetime.now(timezone.utc).isoformat()
+    with db_session() as db:
+        link = db.execute(
+            "SELECT id, slug, target_url, is_active, updated_at FROM links WHERE slug = ?",
+            (slug,),
+        ).fetchone()
+        if link is None:
+            raise HTTPException(status_code=404, detail="Link not found.")
+
+        old_target = link["target_url"]
+        old_active = bool(link["is_active"])
+        new_target = payload.target_url if payload.target_url is not None else old_target
+        new_active = payload.is_active if payload.is_active is not None else old_active
+
+        if new_target != old_target or new_active != old_active:
+            if new_target != old_target and new_active != old_active:
+                event_type = "destination_and_status_changed"
+            elif new_target != old_target:
+                event_type = "destination_changed"
+            elif new_active:
+                event_type = "reactivated"
+            else:
+                event_type = "disabled"
+
+            db.execute(
+                "UPDATE links SET target_url = ?, is_active = ?, updated_at = ? WHERE id = ?",
+                (new_target, int(new_active), updated_at, link["id"]),
+            )
+            db.execute(
+                """INSERT INTO link_events
+                   (link_id, event_type, old_target_url, new_target_url,
+                    old_is_active, new_is_active, occurred_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (link["id"], event_type, old_target, new_target, int(old_active), int(new_active), updated_at),
+            )
+        else:
+            updated_at = link["updated_at"] or updated_at
+
+    return LinkUpdated(
+        slug=slug,
+        target_url=new_target,
+        is_active=new_active,
+        updated_at=updated_at,
+    )
+
+
+@app.get(
+    "/api/v1/links/{slug}/events",
+    dependencies=[Depends(require_api_key)],
+)
+def link_events(slug: str) -> dict[str, object]:
+    with db_session() as db:
+        link = db.execute("SELECT id FROM links WHERE slug = ?", (slug,)).fetchone()
+        if link is None:
+            raise HTTPException(status_code=404, detail="Link not found.")
+        rows = db.execute(
+            """SELECT event_type, old_target_url, new_target_url,
+                      old_is_active, new_is_active, occurred_at
+               FROM link_events WHERE link_id = ? ORDER BY id ASC""",
+            (link["id"],),
+        ).fetchall()
+    return {
+        "slug": slug,
+        "events": [
+            {
+                "event_type": row["event_type"],
+                "old_target_url": row["old_target_url"],
+                "new_target_url": row["new_target_url"],
+                "old_is_active": None if row["old_is_active"] is None else bool(row["old_is_active"]),
+                "new_is_active": None if row["new_is_active"] is None else bool(row["new_is_active"]),
+                "occurred_at": row["occurred_at"],
+            }
+            for row in rows
+        ],
+    }
+
+
 @app.get("/{slug}", include_in_schema=False)
 def redirect_link(slug: str, request: Request) -> RedirectResponse:
     if not SLUG_PATTERN.fullmatch(slug):
         raise HTTPException(status_code=404, detail="Link not found.")
-    with connect() as db:
+    with db_session() as db:
         link = db.execute(
             "SELECT id, target_url FROM links WHERE slug = ? AND is_active = 1",
             (slug,),
@@ -221,7 +359,7 @@ def redirect_link(slug: str, request: Request) -> RedirectResponse:
 def link_stats(slug: str) -> dict[str, object]:
     with connect() as db:
         link = db.execute(
-            "SELECT id, slug, target_url, created_at, is_active FROM links WHERE slug = ?",
+            "SELECT id, slug, target_url, created_at, updated_at, is_active FROM links WHERE slug = ?",
             (slug,),
         ).fetchone()
         if link is None:
@@ -234,11 +372,17 @@ def link_stats(slug: str) -> dict[str, object]:
             "SELECT device_class, COUNT(*) AS count FROM clicks WHERE link_id = ? GROUP BY device_class",
             (link["id"],),
         ).fetchall()
+        change_events = db.execute(
+            "SELECT COUNT(*) AS count FROM link_events WHERE link_id = ?",
+            (link["id"],),
+        ).fetchone()["count"]
     return {
         "slug": link["slug"],
         "target_url": link["target_url"],
         "created_at": link["created_at"],
+        "updated_at": link["updated_at"],
         "is_active": bool(link["is_active"]),
+        "change_events": change_events,
         "clicks": total,
         "device_breakdown": {row["device_class"]: row["count"] for row in devices},
         "attribution_status": "clicks_only_no_conversion_events",
