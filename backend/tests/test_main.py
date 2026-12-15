@@ -165,6 +165,8 @@ def test_dashboard_serves_html(tmp_path, monkeypatch):
         assert response.status_code == 200
         assert "LinkPulse" in response.text
         assert "Connect your workspace" in response.text
+        assert "Download QR SVG" in response.text
+        assert "/qr.svg" in response.text
 
 
 def test_link_list_requires_admin_key_and_returns_click_counts(tmp_path, monkeypatch):
