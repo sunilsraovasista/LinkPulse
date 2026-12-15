@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -386,4 +386,52 @@ def link_stats(slug: str) -> dict[str, object]:
         "clicks": total,
         "device_breakdown": {row["device_class"]: row["count"] for row in devices},
         "attribution_status": "clicks_only_no_conversion_events",
+    }
+
+
+@app.get(
+    "/api/v1/links/{slug}/analytics",
+    dependencies=[Depends(require_api_key)],
+)
+def link_analytics(
+    slug: str,
+    days: Annotated[int, Query(ge=7, le=90)] = 30,
+) -> dict[str, object]:
+    """Privacy-minimised dashboard data: UTC daily clicks and referrer-host totals."""
+    from datetime import date, timedelta
+
+    end_day = datetime.now(timezone.utc).date()
+    start_day = end_day - timedelta(days=days - 1)
+    with connect() as db:
+        link = db.execute("SELECT id FROM links WHERE slug = ?", (slug,)).fetchone()
+        if link is None:
+            raise HTTPException(status_code=404, detail="Link not found.")
+        daily_rows = db.execute(
+            """SELECT substr(occurred_at, 1, 10) AS day, COUNT(*) AS clicks
+               FROM clicks WHERE link_id = ? AND occurred_at >= ? AND occurred_at < ?
+               GROUP BY day ORDER BY day ASC""",
+            (link["id"], start_day.isoformat(), (end_day + timedelta(days=1)).isoformat()),
+        ).fetchall()
+        referrer_rows = db.execute(
+            """SELECT COALESCE(referrer_host, 'direct_or_unavailable') AS host, COUNT(*) AS clicks
+               FROM clicks WHERE link_id = ? AND occurred_at >= ? AND occurred_at < ?
+               GROUP BY host ORDER BY clicks DESC, host ASC LIMIT 10""",
+            (link["id"], start_day.isoformat(), (end_day + timedelta(days=1)).isoformat()),
+        ).fetchall()
+
+    by_day = {row["day"]: row["clicks"] for row in daily_rows}
+    daily = [
+        {"date": (start_day + timedelta(days=offset)).isoformat(),
+         "clicks": by_day.get((start_day + timedelta(days=offset)).isoformat(), 0)}
+        for offset in range(days)
+    ]
+    return {
+        "slug": slug,
+        "window_days": days,
+        "timezone": "UTC",
+        "from": start_day.isoformat(),
+        "to": end_day.isoformat(),
+        "daily_clicks": daily,
+        "top_referrer_hosts": [{"host": row["host"], "clicks": row["clicks"]} for row in referrer_rows],
+        "measurement_note": "Click-level counts only; no conversion events or user-level tracking.",
     }
