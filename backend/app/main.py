@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+from io import BytesIO
 import secrets
 import sqlite3
 from contextlib import asynccontextmanager, contextmanager
@@ -10,9 +11,11 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
+import qrcode
+from qrcode.image.svg import SvgImage
 
 SLUG_PATTERN = re.compile(r"^[A-Za-z0-9_-]{3,40}$")
 
@@ -326,6 +329,55 @@ def link_events(slug: str) -> dict[str, object]:
             for row in rows
         ],
     }
+
+
+@app.get(
+    "/api/v1/links/{slug}/qr.svg",
+    dependencies=[Depends(require_api_key)],
+)
+def link_qr_svg(slug: str) -> Response:
+    """Return a downloadable SVG QR for an active short link; never guess its public host."""
+    if not SLUG_PATTERN.fullmatch(slug):
+        raise HTTPException(status_code=404, detail="Link not found.")
+    configured = os.getenv("LINKPULSE_PUBLIC_BASE_URL", "").strip()
+    if not configured:
+        raise HTTPException(
+            status_code=503,
+            detail="QR generation is not configured. Set LINKPULSE_PUBLIC_BASE_URL to the public short-link origin.",
+        )
+    try:
+        parsed = urlsplit(configured)
+        _ = parsed.port
+        valid_host = bool(parsed.hostname) and not parsed.username and not parsed.password
+        secure = parsed.scheme == "https" or (
+            parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1"}
+        )
+        valid_origin = valid_host and secure and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment
+    except ValueError:
+        valid_origin = False
+    if not valid_origin:
+        raise HTTPException(
+            status_code=503,
+            detail="LINKPULSE_PUBLIC_BASE_URL must be an HTTPS origin (HTTP is allowed only for localhost development).",
+        )
+    with connect() as db:
+        link = db.execute("SELECT is_active FROM links WHERE slug = ?", (slug,)).fetchone()
+    if link is None:
+        raise HTTPException(status_code=404, detail="Link not found.")
+    if not link["is_active"]:
+        raise HTTPException(status_code=409, detail="Link is disabled; re-enable it before generating a QR.")
+    short_url = configured.rstrip("/") + "/" + slug
+    qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=6, border=4)
+    qr.add_data(short_url)
+    qr.make(fit=True)
+    image = qr.make_image(image_factory=SvgImage)
+    output = BytesIO()
+    image.save(output)
+    return Response(
+        content=output.getvalue(),
+        media_type="image/svg+xml",
+        headers={"Content-Disposition": f'inline; filename="{slug}.svg"', "Cache-Control": "no-store"},
+    )
 
 
 @app.get("/{slug}", include_in_schema=False)
