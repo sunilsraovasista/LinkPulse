@@ -146,7 +146,7 @@ async function loadLinks(){
 async function connect(){
   apiKey=$("apiKey").value.trim();
   if(!apiKey){setStatus("Enter the admin key to connect.",true);return;}
-  try{await loadLinks();$("createBtn").disabled=false;setStatus("Connected. Link data loaded.");}
+  try{pageOffset=0;await loadLinks();$("createBtn").disabled=false;setStatus("Connected. Link data loaded.");}
   catch(error){apiKey="";$("createBtn").disabled=true;setStatus(error.message,true);}
 }
 async function createLink(event){
@@ -154,7 +154,7 @@ async function createLink(event){
   const target_url=$("targetUrl").value.trim(),slug=$("customSlug").value.trim()||null;
   try{
     const result=await api("/api/v1/links",{method:"POST",body:JSON.stringify({target_url,slug})});
-    $("createForm").reset();setStatus("Created "+shortUrl(result.slug),false,"createStatus");await loadLinks();
+    $("createForm").reset();pageOffset=0;setStatus("Created "+shortUrl(result.slug),false,"createStatus");await loadLinks();
   }catch(error){setStatus(error.message,true,"createStatus");}
 }
 async function toggleLink(slug,is_active){
