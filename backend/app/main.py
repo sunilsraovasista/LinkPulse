@@ -358,7 +358,18 @@ def list_links(
             (limit, offset),
         ).fetchall()
         total = db.execute("SELECT COUNT(*) AS count FROM links").fetchone()["count"]
+        summary = db.execute(
+            """SELECT COUNT(*) AS total_links,
+                      COALESCE(SUM(is_active), 0) AS active_links
+               FROM links"""
+        ).fetchone()
+        total_clicks = db.execute("SELECT COUNT(*) AS total_clicks FROM clicks").fetchone()["total_clicks"]
     return {
+        "summary": {
+            "total_links": summary["total_links"],
+            "active_links": summary["active_links"],
+            "total_clicks": total_clicks,
+        },
         "items": [
             {
                 "slug": row["slug"],
