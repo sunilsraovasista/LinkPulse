@@ -67,3 +67,92 @@ def test_duplicate_slug_returns_conflict(tmp_path, monkeypatch):
         assert client.post("/api/v1/links", headers=headers, json=payload).status_code == 201
         duplicate = client.post("/api/v1/links", headers=headers, json=payload)
         assert duplicate.status_code == 409
+
+
+def test_link_lifecycle_updates_redirects_and_audits(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "lifecycle.sqlite3"))
+    monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
+    headers = {"X-API-Key": "test-secret-key-that-is-long-enough"}
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/v1/links",
+            headers=headers,
+            json={"target_url": "https://example.com/first", "slug": "lifecycle"},
+        )
+        assert created.status_code == 201
+
+        changed = client.patch(
+            "/api/v1/links/lifecycle",
+            headers=headers,
+            json={"target_url": "https://example.org/second"},
+        )
+        assert changed.status_code == 200
+        assert changed.json()["target_url"] == "https://example.org/second"
+        assert changed.json()["is_active"] is True
+
+        redirected = client.get("/lifecycle", follow_redirects=False)
+        assert redirected.status_code == 307
+        assert redirected.headers["location"] == "https://example.org/second"
+
+        disabled = client.patch(
+            "/api/v1/links/lifecycle",
+            headers=headers,
+            json={"is_active": False},
+        )
+        assert disabled.status_code == 200
+        assert disabled.json()["is_active"] is False
+        assert client.get("/lifecycle", follow_redirects=False).status_code == 404
+
+        reenabled = client.patch(
+            "/api/v1/links/lifecycle",
+            headers=headers,
+            json={"is_active": True},
+        )
+        assert reenabled.status_code == 200
+        assert client.get("/lifecycle", follow_redirects=False).status_code == 307
+
+        events = client.get("/api/v1/links/lifecycle/events", headers=headers)
+        assert events.status_code == 200
+        event_types = [event["event_type"] for event in events.json()["events"]]
+        assert event_types == ["created", "destination_changed", "disabled", "reactivated"]
+
+
+def test_link_update_requires_change_and_valid_destination(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "update-validation.sqlite3"))
+    monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
+    headers = {"X-API-Key": "test-secret-key-that-is-long-enough"}
+
+    with TestClient(app) as client:
+        client.post(
+            "/api/v1/links",
+            headers=headers,
+            json={"target_url": "https://example.com/first", "slug": "update-check"},
+        )
+        empty = client.patch("/api/v1/links/update-check", headers=headers, json={})
+        assert empty.status_code == 422
+        invalid = client.patch(
+            "/api/v1/links/update-check",
+            headers=headers,
+            json={"target_url": "javascript:alert(1)"},
+        )
+        assert invalid.status_code == 422
+        credentials = client.patch(
+            "/api/v1/links/update-check",
+            headers=headers,
+            json={"target_url": "https://user:pass@example.com"},
+        )
+        assert credentials.status_code == 422
+
+
+def test_link_events_endpoint_requires_admin_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "events-auth.sqlite3"))
+    monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
+    with TestClient(app) as client:
+        client.post(
+            "/api/v1/links",
+            headers={"X-API-Key": "test-secret-key-that-is-long-enough"},
+            json={"target_url": "https://example.com", "slug": "audit-key"},
+        )
+        response = client.get("/api/v1/links/audit-key/events")
+        assert response.status_code == 401
