@@ -187,6 +187,7 @@ def test_link_list_requires_admin_key_and_returns_click_counts(tmp_path, monkeyp
         assert body["total"] == 1
         assert body["items"][0]["slug"] == "listed-link"
         assert body["items"][0]["clicks"] == 1
+        assert body["summary"] == {"total_links": 1, "active_links": 1, "total_clicks": 1}
 
 
 def test_stats_include_daily_clicks_and_referrers(tmp_path, monkeypatch):
