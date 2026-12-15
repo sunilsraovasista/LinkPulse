@@ -74,7 +74,7 @@ main{max-width:1180px;margin:0 auto;padding:0 20px 48px}
   </section>
 
   <section id="statsPanel" class="panel stats" aria-live="polite">
-    <div class="section-head"><h2 id="statsTitle">Link insights</h2><button id="closeStats" class="btn ghost">Close</button></div>
+    <div class="section-head"><h2 id="statsTitle">Link insights</h2><div class="actions"><button id="exportStats" class="btn light" disabled>Export CSV</button><button id="closeStats" class="btn ghost">Close</button></div></div>
     <div class="metrics" style="margin-top:0">
       <div class="metric"><span>Total clicks</span><strong id="statsClicks">0</strong></div>
       <div class="metric"><span>Link changes</span><strong id="statsChanges">0</strong></div>
@@ -97,6 +97,7 @@ let totalLinks = 0;
 let qrObjectUrl = "";
 let qrBlob = null;
 let qrSlug = "";
+let lastStatsData = null;
 const $ = (id) => document.getElementById(id);
 function setStatus(message, error=false, target="status") {
   const el=$(target); el.textContent=message; el.classList.toggle("error",error);
@@ -190,9 +191,25 @@ function clearQr(){
   $("qrPreview").removeAttribute("src");$("qrPreview").hidden=true;$("downloadQr").disabled=true;
 }
 
+function csvCell(value){const text=String(value??"");return '"'+text.replace(/"/g,'""')+'"';}
+function exportStatsCsv(){
+ if(!lastStatsData)return;
+ const data=lastStatsData,rows=[["section","metric","value","date"]];
+ rows.push(["summary","slug",data.slug||qrSlug||"",""]);
+ rows.push(["summary","total_clicks",data.clicks,""]);
+ rows.push(["summary","change_events",data.change_events,""]);
+ rows.push(["summary","is_active",data.is_active,""]);
+ (data.clicks_by_day||[]).forEach(day=>rows.push(["daily_clicks","clicks",day.clicks,day.date]));
+ Object.entries(data.device_breakdown||{}).forEach(([device,count])=>rows.push(["device",device,count,""]));
+ (data.referrer_breakdown||[]).forEach(item=>rows.push(["referrer",item.referrer??item.host??"unknown",item.clicks??0,""]));
+ const csv=rows.map(row=>row.map(csvCell).join(",")).join("\\r\\n");
+ const blob=new Blob(["\\uFEFF"+csv],{type:"text/csv;charset=utf-8"}),url=URL.createObjectURL(blob),anchor=document.createElement("a");
+ anchor.href=url;anchor.download=(data.slug||qrSlug||"link")+"-insights.csv";document.body.append(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
 async function loadStats(slug){
   try{
     const data=await api("/api/v1/links/"+encodeURIComponent(slug)+"/stats");
+    lastStatsData={...data,slug};$("exportStats").disabled=false;
     await loadQr(slug);
     $("statsPanel").classList.add("show");$("statsTitle").textContent="Insights · /"+slug;
     $("statsClicks").textContent=data.clicks;$("statsChanges").textContent=data.change_events;$("statsStatus").textContent=data.is_active?"Active":"Disabled";
@@ -208,8 +225,9 @@ async function loadStats(slug){
 }
 $("connectBtn").addEventListener("click",connect);
 $("createForm").addEventListener("submit",createLink);
-$("closeStats").addEventListener("click",()=>{$("statsPanel").classList.remove("show");clearQr();});
+$("closeStats").addEventListener("click",()=>{$("statsPanel").classList.remove("show");clearQr();lastStatsData=null;$("exportStats").disabled=true;});
 $("downloadQr").addEventListener("click",downloadQr);
+$("exportStats").addEventListener("click",exportStatsCsv);
 $("prevPage").addEventListener("click",async()=>{pageOffset=Math.max(0,pageOffset-pageSize);try{await loadLinks();}catch(error){setStatus(error.message,true);}});
 $("nextPage").addEventListener("click",async()=>{if(pageOffset+pageSize<totalLinks){pageOffset+=pageSize;try{await loadLinks();}catch(error){setStatus(error.message,true);}}});
 $("apiKey").addEventListener("keydown",event=>{if(event.key==="Enter")connect();});
