@@ -208,18 +208,19 @@ function exportStatsCsv(){
 }
 async function loadStats(slug){
   try{
-    const data=await api("/api/v1/links/"+encodeURIComponent(slug)+"/stats");
-    lastStatsData={...data,slug};$("exportStats").disabled=false;
+    const [data,analytics]=await Promise.all([api("/api/v1/links/"+encodeURIComponent(slug)+"/stats"),api("/api/v1/links/"+encodeURIComponent(slug)+"/analytics?days=30")]);
+    const insights={...data,...analytics,slug,clicks_by_day:analytics.daily_clicks||[],referrer_breakdown:(analytics.top_referrer_hosts||[]).map(item=>({referrer:item.host,clicks:item.clicks}))};
+    lastStatsData=insights;$("exportStats").disabled=false;
     await loadQr(slug);
     $("statsPanel").classList.add("show");$("statsTitle").textContent="Insights · /"+slug;
     $("statsClicks").textContent=data.clicks;$("statsChanges").textContent=data.change_events;$("statsStatus").textContent=data.is_active?"Active":"Disabled";
     $("statsDestination").href=data.target_url;$("statsDestination").textContent=data.target_url;
     const chart=$("clickChart");chart.replaceChildren();
-    const days=data.clicks_by_day||[];const max=Math.max(1,...days.map(x=>x.clicks));
+    const days=insights.clicks_by_day||[];const max=Math.max(1,...days.map(x=>x.clicks));
     for(const day of days){const col=document.createElement("div");col.className="bar-col";const bar=document.createElement("div");bar.className="bar";bar.style.height=Math.max(3,(day.clicks/max)*105)+"px";bar.title=day.date+": "+day.clicks+" clicks";const label=document.createElement("span");label.className="bar-label";label.textContent=day.date.slice(5);col.append(bar,label);chart.append(col);}
     renderList($("deviceList"),Object.entries(data.device_breakdown||{}).map(([device,clicks])=>({device,clicks})),"device");
-    renderList($("referrerList"),data.referrer_breakdown||[],"referrer");
-    setStatus("Showing clicks-only analytics for /"+slug+".");
+    renderList($("referrerList"),insights.referrer_breakdown||[],"referrer");
+    setStatus("Showing "+(insights.window_days||30)+"-day click-only analytics for /"+slug+" (UTC).");
     $("statsPanel").scrollIntoView({behavior:"smooth",block:"start"});
   }catch(error){setStatus(error.message,true);}
 }
