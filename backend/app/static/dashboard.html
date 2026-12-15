@@ -202,8 +202,8 @@ function exportStatsCsv(){
  (data.clicks_by_day||[]).forEach(day=>rows.push(["daily_clicks","clicks",day.clicks,day.date]));
  Object.entries(data.device_breakdown||{}).forEach(([device,count])=>rows.push(["device",device,count,""]));
  (data.referrer_breakdown||[]).forEach(item=>rows.push(["referrer",item.referrer??item.host??"unknown",item.clicks??0,""]));
- const csv=rows.map(row=>row.map(csvCell).join(",")).join("\\r\\n");
- const blob=new Blob(["\\uFEFF"+csv],{type:"text/csv;charset=utf-8"}),url=URL.createObjectURL(blob),anchor=document.createElement("a");
+ const csv=rows.map(row=>row.map(csvCell).join(",")).join("\r\n");
+ const blob=new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8"}),url=URL.createObjectURL(blob),anchor=document.createElement("a");
  anchor.href=url;anchor.download=(data.slug||qrSlug||"link")+"-insights.csv";document.body.append(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function loadStats(slug){
