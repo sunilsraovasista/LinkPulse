@@ -156,3 +156,58 @@ def test_link_events_endpoint_requires_admin_key(tmp_path, monkeypatch):
         )
         response = client.get("/api/v1/links/audit-key/events")
         assert response.status_code == 401
+
+
+def test_dashboard_serves_html(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "dashboard.sqlite3"))
+    with TestClient(app) as client:
+        response = client.get("/dashboard")
+        assert response.status_code == 200
+        assert "LinkPulse" in response.text
+        assert "Connect your workspace" in response.text
+
+
+def test_link_list_requires_admin_key_and_returns_click_counts(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "list.sqlite3"))
+    monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
+    headers = {"X-API-Key": "test-secret-key-that-is-long-enough"}
+
+    with TestClient(app) as client:
+        assert client.get("/api/v1/links").status_code == 401
+        created = client.post(
+            "/api/v1/links",
+            headers=headers,
+            json={"target_url": "https://example.com/listed", "slug": "listed-link"},
+        )
+        assert created.status_code == 201
+        client.get("/listed-link", follow_redirects=False)
+        listed = client.get("/api/v1/links?limit=10&offset=0", headers=headers)
+        assert listed.status_code == 200
+        body = listed.json()
+        assert body["total"] == 1
+        assert body["items"][0]["slug"] == "listed-link"
+        assert body["items"][0]["clicks"] == 1
+
+
+def test_stats_include_daily_clicks_and_referrers(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "daily-stats.sqlite3"))
+    monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
+    headers = {"X-API-Key": "test-secret-key-that-is-long-enough"}
+
+    with TestClient(app) as client:
+        client.post(
+            "/api/v1/links",
+            headers=headers,
+            json={"target_url": "https://example.com/stats", "slug": "daily-stats"},
+        )
+        client.get(
+            "/daily-stats",
+            headers={"referer": "https://campaign.example/page", "user-agent": "Mozilla/5.0"},
+            follow_redirects=False,
+        )
+        response = client.get("/api/v1/links/daily-stats/stats", headers=headers)
+        assert response.status_code == 200
+        body = response.json()
+        assert body["clicks"] == 1
+        assert body["clicks_by_day"][-1]["clicks"] == 1
+        assert body["referrer_breakdown"][0]["referrer"] == "campaign.example"
