@@ -181,13 +181,21 @@ def test_link_list_requires_admin_key_and_returns_click_counts(tmp_path, monkeyp
         )
         assert created.status_code == 201
         client.get("/listed-link", follow_redirects=False)
-        listed = client.get("/api/v1/links?limit=10&offset=0", headers=headers)
+        second = client.post(
+            "/api/v1/links",
+            headers=headers,
+            json={"target_url": "https://example.com/second", "slug": "second-link"},
+        )
+        assert second.status_code == 201
+        listed = client.get("/api/v1/links?limit=1&offset=0", headers=headers)
         assert listed.status_code == 200
         body = listed.json()
-        assert body["total"] == 1
-        assert body["items"][0]["slug"] == "listed-link"
-        assert body["items"][0]["clicks"] == 1
-        assert body["summary"] == {"total_links": 1, "active_links": 1, "total_clicks": 1}
+        assert body["total"] == 2
+        assert body["items"][0]["slug"] == "second-link"
+        assert body["summary"] == {"total_links": 2, "active_links": 2, "total_clicks": 1}
+        next_page = client.get("/api/v1/links?limit=1&offset=1", headers=headers)
+        assert next_page.json()["items"][0]["slug"] == "listed-link"
+        assert next_page.json()["items"][0]["clicks"] == 1
 
 
 def test_stats_include_daily_clicks_and_referrers(tmp_path, monkeypatch):
