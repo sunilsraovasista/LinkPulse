@@ -5,13 +5,13 @@ import re
 import secrets
 import sqlite3
 from contextlib import asynccontextmanager, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
-from fastapi.responses import RedirectResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 SLUG_PATTERN = re.compile(r"^[A-Za-z0-9_-]{3,40}$")
@@ -192,6 +192,8 @@ async def lifespan(_: FastAPI):
     yield
 
 
+DASHBOARD_PATH = Path(__file__).parent / "static" / "dashboard.html"
+
 app = FastAPI(
     title="LinkPulse API",
     version="0.1.0",
@@ -328,6 +330,52 @@ def link_events(slug: str) -> dict[str, object]:
     }
 
 
+@app.get("/", include_in_schema=False)
+@app.get("/dashboard", include_in_schema=False)
+def dashboard() -> FileResponse:
+    if not DASHBOARD_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Dashboard asset is unavailable.")
+    return FileResponse(DASHBOARD_PATH, media_type="text/html")
+
+
+@app.get(
+    "/api/v1/links",
+    dependencies=[Depends(require_api_key)],
+)
+def list_links(
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
+    with db_session() as db:
+        rows = db.execute(
+            """SELECT l.id, l.slug, l.target_url, l.created_at, l.updated_at, l.is_active,
+                      COUNT(c.id) AS clicks
+               FROM links l
+               LEFT JOIN clicks c ON c.link_id = l.id
+               GROUP BY l.id
+               ORDER BY l.created_at DESC, l.id DESC
+               LIMIT ? OFFSET ?""",
+            (limit, offset),
+        ).fetchall()
+        total = db.execute("SELECT COUNT(*) AS count FROM links").fetchone()["count"]
+    return {
+        "items": [
+            {
+                "slug": row["slug"],
+                "target_url": row["target_url"],
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+                "is_active": bool(row["is_active"]),
+                "clicks": row["clicks"],
+            }
+            for row in rows
+        ],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
 @app.get("/{slug}", include_in_schema=False)
 def redirect_link(slug: str, request: Request) -> RedirectResponse:
     if not SLUG_PATTERN.fullmatch(slug):
@@ -357,7 +405,8 @@ def redirect_link(slug: str, request: Request) -> RedirectResponse:
     dependencies=[Depends(require_api_key)],
 )
 def link_stats(slug: str) -> dict[str, object]:
-    with connect() as db:
+    since = (datetime.now(timezone.utc) - timedelta(days=29)).date().isoformat()
+    with db_session() as db:
         link = db.execute(
             "SELECT id, slug, target_url, created_at, updated_at, is_active FROM links WHERE slug = ?",
             (slug,),
@@ -376,6 +425,18 @@ def link_stats(slug: str) -> dict[str, object]:
             "SELECT COUNT(*) AS count FROM link_events WHERE link_id = ?",
             (link["id"],),
         ).fetchone()["count"]
+        daily = db.execute(
+            """SELECT substr(occurred_at, 1, 10) AS day, COUNT(*) AS clicks
+               FROM clicks WHERE link_id = ? AND occurred_at >= ?
+               GROUP BY substr(occurred_at, 1, 10) ORDER BY day ASC""",
+            (link["id"], since),
+        ).fetchall()
+        referrers = db.execute(
+            """SELECT COALESCE(referrer_host, 'Direct / unknown') AS referrer, COUNT(*) AS clicks
+               FROM clicks WHERE link_id = ? GROUP BY referrer_host
+               ORDER BY clicks DESC LIMIT 10""",
+            (link["id"],),
+        ).fetchall()
     return {
         "slug": link["slug"],
         "target_url": link["target_url"],
@@ -385,5 +446,7 @@ def link_stats(slug: str) -> dict[str, object]:
         "change_events": change_events,
         "clicks": total,
         "device_breakdown": {row["device_class"]: row["count"] for row in devices},
+        "clicks_by_day": [{"date": row["day"], "clicks": row["clicks"]} for row in daily],
+        "referrer_breakdown": [{"referrer": row["referrer"], "clicks": row["clicks"]} for row in referrers],
         "attribution_status": "clicks_only_no_conversion_events",
     }
