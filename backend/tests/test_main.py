@@ -190,3 +190,37 @@ def test_analytics_rejects_invalid_window_and_unknown_slug(tmp_path, monkeypatch
         assert client.get("/api/v1/links/missing/analytics", headers=headers).status_code == 404
         assert client.get("/api/v1/links/missing/analytics?days=2", headers=headers).status_code == 422
         assert client.get("/api/v1/links/missing/analytics?days=365", headers=headers).status_code == 422
+
+
+def test_qr_svg_requires_configured_public_origin_and_active_link(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "qr.sqlite3"))
+    monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
+    headers = {"X-API-Key": "test-secret-key-that-is-long-enough"}
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/v1/links", headers=headers,
+            json={"target_url": "https://example.com/campaign", "slug": "qr-campaign"},
+        )
+        assert created.status_code == 201
+
+        monkeypatch.delenv("LINKPULSE_PUBLIC_BASE_URL", raising=False)
+        missing_config = client.get("/api/v1/links/qr-campaign/qr.svg", headers=headers)
+        assert missing_config.status_code == 503
+
+        monkeypatch.setenv("LINKPULSE_PUBLIC_BASE_URL", "http://public.example")
+        insecure = client.get("/api/v1/links/qr-campaign/qr.svg", headers=headers)
+        assert insecure.status_code == 503
+
+        monkeypatch.setenv("LINKPULSE_PUBLIC_BASE_URL", "https://links.example")
+        qr = client.get("/api/v1/links/qr-campaign/qr.svg", headers=headers)
+        assert qr.status_code == 200
+        assert qr.headers["content-type"].startswith("image/svg+xml")
+        assert "<svg" in qr.text
+        assert "no-store" in qr.headers["cache-control"]
+
+        unauthorized = client.get("/api/v1/links/qr-campaign/qr.svg")
+        assert unauthorized.status_code == 401
+
+        client.patch("/api/v1/links/qr-campaign", headers=headers, json={"is_active": False})
+        disabled = client.get("/api/v1/links/qr-campaign/qr.svg", headers=headers)
+        assert disabled.status_code == 409
