@@ -45,7 +45,17 @@ Technology choices will be validated as implementation progresses.
 
 ## Development status
 
-This repository is at the product-definition and initial scaffolding stage. No production integrations, conversion attribution, or deployed service are claimed yet.
+The current implementation is an early, reviewable API vertical slice—not a production launch.
+
+Implemented in the active API branch:
+- API-key-protected link creation with custom or generated slugs.
+- HTTP/HTTPS destination validation and duplicate-slug handling.
+- Public redirects with click timestamp, referrer host and coarse device class; raw IP addresses are not stored.
+- Protected per-link click statistics with an explicit clicks-only/no-conversion status.
+- Destination updates, link disable/reactivation and a protected lifecycle event history.
+- SQLite local development persistence and automated API tests.
+
+Not implemented yet: multi-user workspaces/roles, managed PostgreSQL deployment, QR UI, expiry/password links, robust bot filtering, verified business conversion events, funnels, attribution models, dashboard, rate limiting and production operations. The current global API key is an admin gate, not a tenant identity model. Do not use real customer data or describe conversion impact until the required controls and integrations exist.
 
 See [Product vision](docs/PRODUCT_VISION.md), [Architecture](docs/ARCHITECTURE.md), [Roadmap](docs/ROADMAP.md), and [Security and privacy](SECURITY.md).
 
