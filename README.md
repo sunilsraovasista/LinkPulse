@@ -54,6 +54,7 @@ Implemented:
 - Protected paginated link listing, summary metrics and per-link click statistics.
 - 7–90-day UTC analytics endpoint with complete daily series and aggregated top referrer hosts.
 - Protected SVG QR generation for active links; requires explicitly configured public HTTPS origin (localhost HTTP only for development).
+- Create/list responses include a canonical `short_url` only when `LINKPULSE_PUBLIC_BASE_URL` is a valid public HTTPS origin; the dashboard refuses to copy a guessed host when it is missing or invalid.
 - Responsive dashboard at `/` and `/dashboard`: create, list, copy, inspect stats and enable/disable links.
 - Admin key held in browser memory; QR preview/download and CSV export for summary, daily, device and referrer aggregates.
 - SQLite local-development persistence and automated API/dashboard tests.
