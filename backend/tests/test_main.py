@@ -224,3 +224,108 @@ def test_qr_svg_requires_configured_public_origin_and_active_link(tmp_path, monk
         client.patch("/api/v1/links/qr-campaign", headers=headers, json={"is_active": False})
         disabled = client.get("/api/v1/links/qr-campaign/qr.svg", headers=headers)
         assert disabled.status_code == 409
+
+def test_dashboard_serves_html(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "dashboard.sqlite3"))
+    with TestClient(app) as client:
+        response = client.get("/dashboard")
+        assert response.status_code == 200
+        assert "LinkPulse" in response.text
+        assert "Connect your workspace" in response.text
+        assert "Download QR SVG" in response.text
+        assert "/qr.svg" in response.text
+        assert "Export CSV" in response.text
+        assert "/analytics?days=30" in response.text
+        assert "exportStatsCsv" in response.text
+
+def test_link_list_requires_admin_key_and_returns_click_counts(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "list.sqlite3"))
+    monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
+    headers = {"X-API-Key": "test-secret-key-that-is-long-enough"}
+
+    with TestClient(app) as client:
+        assert client.get("/api/v1/links").status_code == 401
+        created = client.post(
+            "/api/v1/links",
+            headers=headers,
+            json={"target_url": "https://example.com/listed", "slug": "listed-link"},
+        )
+        assert created.status_code == 201
+        client.get("/listed-link", follow_redirects=False)
+        second = client.post(
+            "/api/v1/links",
+            headers=headers,
+            json={"target_url": "https://example.com/second", "slug": "second-link"},
+        )
+        assert second.status_code == 201
+        listed = client.get("/api/v1/links?limit=1&offset=0", headers=headers)
+        assert listed.status_code == 200
+        body = listed.json()
+        assert body["total"] == 2
+        assert body["items"][0]["slug"] == "second-link"
+        assert body["summary"] == {"total_links": 2, "active_links": 2, "total_clicks": 1}
+        next_page = client.get("/api/v1/links?limit=1&offset=1", headers=headers)
+        assert next_page.json()["items"][0]["slug"] == "listed-link"
+        assert next_page.json()["items"][0]["clicks"] == 1
+
+def test_stats_include_daily_clicks_and_referrers(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "daily-stats.sqlite3"))
+    monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
+    headers = {"X-API-Key": "test-secret-key-that-is-long-enough"}
+
+    with TestClient(app) as client:
+        client.post(
+            "/api/v1/links",
+            headers=headers,
+            json={"target_url": "https://example.com/stats", "slug": "daily-stats"},
+        )
+        client.get(
+            "/daily-stats",
+            headers={"referer": "https://campaign.example/page", "user-agent": "Mozilla/5.0"},
+            follow_redirects=False,
+        )
+        response = client.get("/api/v1/links/daily-stats/stats", headers=headers)
+        analytics = client.get("/api/v1/links/daily-stats/analytics?days=7", headers=headers)
+        assert response.status_code == 200
+        body = response.json()
+        assert body["clicks"] == 1
+        analytics_body = analytics.json()
+        assert len(analytics_body["daily_clicks"]) == 7
+        assert analytics_body["daily_clicks"][-1]["clicks"] == 1
+        assert analytics_body["top_referrer_hosts"][0]["host"] == "campaign.example"
+
+
+def test_create_and_list_return_only_configured_canonical_public_urls(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "public-url.sqlite3"))
+    monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
+    monkeypatch.setenv("LINKPULSE_PUBLIC_BASE_URL", "https://short.example/")
+    headers = {"X-API-Key": "test-secret-key-that-is-long-enough"}
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/v1/links",
+            headers=headers,
+            json={"target_url": "https://example.com/campaign", "slug": "canonical-url"},
+        )
+        assert created.status_code == 201
+        assert created.json()["short_url"] == "https://short.example/canonical-url"
+
+        listed = client.get("/api/v1/links", headers=headers)
+        assert listed.status_code == 200
+        assert listed.json()["items"][0]["short_url"] == "https://short.example/canonical-url"
+
+        # A path-bearing or otherwise invalid configured value must never be
+        # mistaken for the public origin or silently copied by the dashboard.
+        monkeypatch.setenv("LINKPULSE_PUBLIC_BASE_URL", "https://short.example/admin")
+        invalid = client.get("/api/v1/links", headers=headers)
+        assert invalid.status_code == 200
+        assert invalid.json()["items"][0]["short_url"] is None
+
+
+def test_dashboard_uses_server_confirmed_short_url_and_never_guesses_host():
+    with TestClient(app) as client:
+        response = client.get("/dashboard")
+    assert response.status_code == 200
+    assert "item.short_url" in response.text
+    assert "LINKPULSE_PUBLIC_BASE_URL" in response.text
+    assert 'window.location.origin+"/"+slug' not in response.text
