@@ -1,27 +1,21 @@
-# LinkPulse competitive baseline
+# LinkPulse capability baseline
 
-Research snapshot: 5 November 2026. This is a product capability comparison, not a claim that LinkPulse currently matches these features.
+Research snapshot: 5 November 2026. This document records category-level user expectations and LinkPulse product requirements. It intentionally contains no named third-party product comparisons and does not claim that LinkPulse currently implements every capability.
 
-## Linkly capability baseline
+## Capability groups
 
-Linkly's public feature material describes:
 - Branded short links, custom domains and vanity aliases.
 - Dynamic QR codes with customisation and downloadable formats.
-- Real-time click reporting with time, geography, device, browser and referrer dimensions.
-- UTM construction, conversion tracking and advertising/retargeting tags.
-- Geo/device/language routing, app redirects, link rotation and A/B distribution.
+- Click reporting with time, device, browser and referrer dimensions.
+- UTM construction, campaign tagging and evidence-backed conversion tracking.
+- Geo/device/language routing, app redirects, link rotation and controlled distribution.
 - Expiring, click-limited and password-protected links.
 - REST API, webhooks, automation integrations, exports and team/workspace capabilities.
 - Bulk link operations and reporting.
 
-Sources:
-- https://linklyhq.com/features
-- https://linklyhq.com/support/how-linkly-works
-- https://linklyhq.com/pricing
+## LinkPulse capability requirements
 
-## LinkPulse parity requirements
-
-| Capability | LinkPulse target | Current implementation |
+| Capability | LinkPulse target | Current implementation at this snapshot |
 |---|---|---|
 | Create short links and aliases | Required | Initial API only |
 | Redirect and click capture | Required | Implemented in development slice |
@@ -33,16 +27,17 @@ Sources:
 | Expiry, click limits, password protection | Required | Not implemented |
 | Bot/crawler detection and filtering | Required | Basic user-agent classification only; not excluded |
 | Conversion tracking and revenue attribution | Required, evidence-backed | Not implemented |
-| REST API and API keys | Required | Not implemented |
+| REST API and API keys | Required | Development API key only |
 | Signed webhooks and retries | Required | Not implemented |
 | Bulk import/export | Required | Not implemented |
 | Team roles, workspaces and audit log | Required | Not implemented |
 | Data retention, consent controls and privacy modes | Required | Not implemented |
 | Self-hosting and operational tooling | Required | Docker Compose development setup only |
 
-## Differentiation beyond link shortening
+## Product differentiation hypothesis
 
 LinkPulse should not claim to win by adding more redirect rules alone. Its strategic layer is a verified business-event pipeline:
+
 1. Campaign click creates a first-party LinkPulse click reference.
 2. A product, commerce, CRM or operations system sends a business event using an idempotent event ID.
 3. LinkPulse validates the event and preserves source evidence.
