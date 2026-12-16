@@ -108,13 +108,14 @@ async function api(path, options={}) {
   if(!response.ok) throw new Error(data.detail||"Request failed.");
   return data;
 }
-function shortUrl(slug){return window.location.origin+"/"+slug;}
+function shortUrl(slug,canonical){return canonical||"";}
 function dateLabel(value){try{return new Date(value).toLocaleDateString(undefined,{month:"short",day:"numeric"});}catch{return "—";}}
 function button(label,kind,handler){
   const el=document.createElement("button");el.type="button";el.className="btn "+kind;el.textContent=label;el.addEventListener("click",handler);return el;
 }
-async function copyLink(slug){
-  const value=shortUrl(slug);
+async function copyLink(slug,canonical){
+  const value=shortUrl(slug,canonical);
+  if(!value){setStatus("Public short-link origin is not configured. Set LINKPULSE_PUBLIC_BASE_URL before sharing.",true,"createStatus");return;}
   try{await navigator.clipboard.writeText(value);setStatus("Copied "+value,false,"createStatus");}
   catch{window.prompt("Copy this short link",value);}
 }
@@ -135,14 +136,14 @@ async function loadLinks(){
   for(const item of data.items){
     const row=document.createElement("tr");
     const shortCell=document.createElement("td");
-    const short=document.createElement("button");short.className="slug";short.textContent="/"+item.slug;short.addEventListener("click",()=>copyLink(item.slug));shortCell.append(short);
+    const short=document.createElement("button");short.className="slug";short.textContent="/"+item.slug;short.addEventListener("click",()=>copyLink(item.slug,item.short_url));shortCell.append(short);
     const destCell=document.createElement("td");const dest=document.createElement("a");dest.className="destination";dest.href=item.target_url;dest.target="_blank";dest.rel="noopener noreferrer";dest.textContent=item.target_url;destCell.append(dest);
     const clicks=document.createElement("td");clicks.textContent=item.clicks;
     const statusCell=document.createElement("td");const badge=document.createElement("span");badge.className="badge"+(item.is_active?"":" off");badge.textContent=item.is_active?"Active":"Disabled";statusCell.append(badge);
     const created=document.createElement("td");created.textContent=dateLabel(item.created_at);
     const actions=document.createElement("td");actions.className="actions";
     actions.append(button("Stats","light",()=>loadStats(item.slug)));
-    actions.append(button("Copy","ghost",()=>copyLink(item.slug)));
+    actions.append(button("Copy","ghost",()=>copyLink(item.slug,item.short_url)));
     actions.append(button(item.is_active?"Disable":"Enable",item.is_active?"danger":"light",()=>toggleLink(item.slug,!item.is_active)));
     row.append(shortCell,destCell,clicks,statusCell,created,actions);body.append(row);
   }
@@ -158,7 +159,7 @@ async function createLink(event){
   const target_url=$("targetUrl").value.trim(),slug=$("customSlug").value.trim()||null;
   try{
     const result=await api("/api/v1/links",{method:"POST",body:JSON.stringify({target_url,slug})});
-    $("createForm").reset();pageOffset=0;setStatus("Created "+shortUrl(result.slug),false,"createStatus");await loadLinks();
+    $("createForm").reset();pageOffset=0;setStatus(result.short_url?"Created "+result.short_url:"Created /"+result.slug+". Configure LINKPULSE_PUBLIC_BASE_URL before sharing.",!result.short_url,"createStatus");await loadLinks();
   }catch(error){setStatus(error.message,true,"createStatus");}
 }
 async function toggleLink(slug,is_active){
@@ -179,7 +180,7 @@ async function loadQr(slug){
     const response=await fetch("/api/v1/links/"+encodeURIComponent(slug)+"/qr.svg",{headers:{"X-API-Key":apiKey}});
     if(!response.ok){const data=await response.json().catch(()=>({detail:"QR generation is unavailable."}));throw new Error(data.detail||"QR generation is unavailable.");}
     qrBlob=await response.blob();qrObjectUrl=URL.createObjectURL(qrBlob);image.src=qrObjectUrl;image.hidden=false;download.disabled=false;
-    status.textContent="QR encodes "+shortUrl(slug)+". Public origin is server-configured; the admin key stays in memory.";
+    status.textContent="QR generated for /"+slug+" using the server-configured public origin; the admin key stays in memory.";
   }catch(error){status.textContent=error.message;qrBlob=null;}
 }
 function downloadQr(){
