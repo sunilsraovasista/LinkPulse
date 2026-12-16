@@ -320,3 +320,11 @@ def test_create_and_list_return_only_configured_canonical_public_urls(tmp_path, 
         invalid = client.get("/api/v1/links", headers=headers)
         assert invalid.status_code == 200
         assert invalid.json()["items"][0]["short_url"] is None
+
+
+def test_dashboard_uses_server_confirmed_short_url_and_never_guesses_host():
+    response = client.get("/dashboard")
+    assert response.status_code == 200
+    assert "item.short_url" in response.text
+    assert "LINKPULSE_PUBLIC_BASE_URL" in response.text
+    assert 'window.location.origin+"/"+slug' not in response.text
