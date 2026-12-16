@@ -142,6 +142,7 @@ class LinkCreated(BaseModel):
     slug: str
     target_url: str
     short_path: str
+    short_url: str | None = None
     created_at: str
 
 
@@ -166,6 +167,28 @@ class LinkUpdated(BaseModel):
     target_url: str
     is_active: bool
     updated_at: str
+
+
+def configured_public_origin() -> str | None:
+    configured = os.getenv("LINKPULSE_PUBLIC_BASE_URL", "").strip()
+    if not configured:
+        return None
+    try:
+        parsed = urlsplit(configured)
+        _ = parsed.port
+        valid_host = bool(parsed.hostname) and not parsed.username and not parsed.password
+        secure = parsed.scheme == "https" or (
+            parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1"}
+        )
+        valid_origin = valid_host and secure and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment
+    except ValueError:
+        valid_origin = False
+    return configured.rstrip("/") if valid_origin else None
+
+
+def public_short_url(slug: str) -> str | None:
+    origin = configured_public_origin()
+    return f"{origin}/{slug}" if origin else None
 
 
 def classify_device(user_agent: str) -> str:
@@ -259,6 +282,7 @@ def create_link(payload: LinkCreate) -> LinkCreated:
         slug=slug,
         target_url=payload.target_url,
         short_path=f"/{slug}",
+        short_url=public_short_url(slug),
         created_at=created_at,
     )
 
@@ -390,6 +414,7 @@ def list_links(
             {
                 "slug": row["slug"],
                 "target_url": row["target_url"],
+                "short_url": public_short_url(row["slug"]),
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
                 "is_active": bool(row["is_active"]),
@@ -659,26 +684,11 @@ def link_qr_svg(slug: str) -> Response:
     """Return a downloadable SVG QR for an active short link; never guess its public host."""
     if not SLUG_PATTERN.fullmatch(slug):
         raise HTTPException(status_code=404, detail="Link not found.")
-    configured = os.getenv("LINKPULSE_PUBLIC_BASE_URL", "").strip()
+    configured = configured_public_origin()
     if not configured:
         raise HTTPException(
             status_code=503,
-            detail="QR generation is not configured. Set LINKPULSE_PUBLIC_BASE_URL to the public short-link origin.",
-        )
-    try:
-        parsed = urlsplit(configured)
-        _ = parsed.port
-        valid_host = bool(parsed.hostname) and not parsed.username and not parsed.password
-        secure = parsed.scheme == "https" or (
-            parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1"}
-        )
-        valid_origin = valid_host and secure and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment
-    except ValueError:
-        valid_origin = False
-    if not valid_origin:
-        raise HTTPException(
-            status_code=503,
-            detail="LINKPULSE_PUBLIC_BASE_URL must be an HTTPS origin (HTTP is allowed only for localhost development).",
+            detail="Set LINKPULSE_PUBLIC_BASE_URL to a valid HTTPS public short-link origin (HTTP is allowed only for localhost development).",
         )
     with connect() as db:
         link = db.execute("SELECT is_active FROM links WHERE slug = ?", (slug,)).fetchone()
@@ -686,7 +696,7 @@ def link_qr_svg(slug: str) -> Response:
         raise HTTPException(status_code=404, detail="Link not found.")
     if not link["is_active"]:
         raise HTTPException(status_code=409, detail="Link is disabled; re-enable it before generating a QR.")
-    short_url = configured.rstrip("/") + "/" + slug
+    short_url = f"{configured}/{slug}"
     qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=6, border=4)
     qr.add_data(short_url)
     qr.make(fit=True)
