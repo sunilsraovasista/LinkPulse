@@ -28,7 +28,7 @@ jobs:
           python - <<'PY'
           import re
           from pathlib import Path
-          html = Path("backend/app/static/dashboard.html").read_text(encoding="utf-8")
+          html = Path("app/static/dashboard.html").read_text(encoding="utf-8")
           scripts = re.findall(r"<script>(.*?)</script>", html, flags=re.S)
           if not scripts:
               raise SystemExit("Dashboard inline script was not found")
