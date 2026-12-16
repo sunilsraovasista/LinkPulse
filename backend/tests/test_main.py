@@ -323,7 +323,8 @@ def test_create_and_list_return_only_configured_canonical_public_urls(tmp_path, 
 
 
 def test_dashboard_uses_server_confirmed_short_url_and_never_guesses_host():
-    response = client.get("/dashboard")
+    with TestClient(app) as client:
+        response = client.get("/dashboard")
     assert response.status_code == 200
     assert "item.short_url" in response.text
     assert "LINKPULSE_PUBLIC_BASE_URL" in response.text
