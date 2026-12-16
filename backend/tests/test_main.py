@@ -293,3 +293,30 @@ def test_stats_include_daily_clicks_and_referrers(tmp_path, monkeypatch):
         assert len(analytics_body["daily_clicks"]) == 7
         assert analytics_body["daily_clicks"][-1]["clicks"] == 1
         assert analytics_body["top_referrer_hosts"][0]["host"] == "campaign.example"
+
+
+def test_create_and_list_return_only_configured_canonical_public_urls(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINKPULSE_DATABASE_PATH", str(tmp_path / "public-url.sqlite3"))
+    monkeypatch.setenv("LINKPULSE_ADMIN_KEY", "test-secret-key-that-is-long-enough")
+    monkeypatch.setenv("LINKPULSE_PUBLIC_BASE_URL", "https://short.example/")
+    headers = {"X-API-Key": "test-secret-key-that-is-long-enough"}
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/v1/links",
+            headers=headers,
+            json={"target_url": "https://example.com/campaign", "slug": "canonical-url"},
+        )
+        assert created.status_code == 201
+        assert created.json()["short_url"] == "https://short.example/canonical-url"
+
+        listed = client.get("/api/v1/links", headers=headers)
+        assert listed.status_code == 200
+        assert listed.json()["items"][0]["short_url"] == "https://short.example/canonical-url"
+
+        # A path-bearing or otherwise invalid configured value must never be
+        # mistaken for the public origin or silently copied by the dashboard.
+        monkeypatch.setenv("LINKPULSE_PUBLIC_BASE_URL", "https://short.example/admin")
+        invalid = client.get("/api/v1/links", headers=headers)
+        assert invalid.status_code == 200
+        assert invalid.json()["items"][0]["short_url"] is None
